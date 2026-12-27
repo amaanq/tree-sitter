@@ -1404,6 +1404,8 @@ impl Generator {
             add_line!(self, "static const uint16_t ts_small_parse_table[] = {{");
             indent!(self);
 
+            type SmallStateGroups = Vec<((u32, SymbolType), Vec<Symbol>)>;
+
             let mut next_table_index = 0;
             let mut small_state_indices = Vec::with_capacity(
                 self.parse_table
@@ -1411,9 +1413,15 @@ impl Generator {
                     .len()
                     .saturating_sub(self.large_state_count),
             );
+            let mut seen_small_states = FxHashMap::<SmallStateGroups, usize>::default();
             let mut symbols_by_value = FxHashMap::<(u32, SymbolType), Vec<Symbol>>::default();
-            for state in self.parse_table.states.iter().skip(self.large_state_count) {
-                small_state_indices.push(next_table_index);
+            for (small_idx, state) in self
+                .parse_table
+                .states
+                .iter()
+                .skip(self.large_state_count)
+                .enumerate()
+            {
                 symbols_by_value.clear();
 
                 terminal_entries.clear();
@@ -1439,9 +1447,7 @@ impl Generator {
                 for (symbol, action) in state.nonterminal_entries.iter() {
                     let state_id = match action {
                         GotoAction::Goto(i) => *i,
-                        GotoAction::ShiftExtra => {
-                            (self.large_state_count + small_state_indices.len() - 1) as u32
-                        }
+                        GotoAction::ShiftExtra => (self.large_state_count + small_idx) as u32,
                     };
                     symbols_by_value
                         .entry((state_id, SymbolType::NonTerminal))
@@ -1450,9 +1456,20 @@ impl Generator {
                 }
 
                 let mut values_with_symbols = symbols_by_value.drain().collect::<Vec<_>>();
+                for (_, symbols) in &mut values_with_symbols {
+                    symbols.sort_unstable();
+                }
                 values_with_symbols.sort_unstable_by_key(|((value, kind), symbols)| {
                     (symbols.len(), *kind, *value, symbols[0])
                 });
+
+                if let Some(&existing_index) = seen_small_states.get(&values_with_symbols) {
+                    small_state_indices.push(existing_index);
+                    continue;
+                }
+
+                let start_index = next_table_index;
+                small_state_indices.push(start_index);
 
                 add_line!(
                     self,
@@ -1462,7 +1479,7 @@ impl Generator {
                 indent!(self);
                 next_table_index += 1;
 
-                for ((value, kind), symbols) in &mut values_with_symbols {
+                for ((value, kind), symbols) in &values_with_symbols {
                     next_table_index += 2 + symbols.len();
                     if *kind == SymbolType::NonTerminal {
                         add_line!(self, "STATE({value}), {},", symbols.len());
@@ -1470,7 +1487,6 @@ impl Generator {
                         add_line!(self, "ACTIONS({value}), {},", symbols.len());
                     }
 
-                    symbols.sort_unstable();
                     indent!(self);
                     for symbol in symbols {
                         add_line!(self, "{},", self.symbol_ids[symbol]);
@@ -1478,6 +1494,7 @@ impl Generator {
                     dedent!(self);
                 }
 
+                seen_small_states.insert(values_with_symbols, start_index);
                 dedent!(self);
             }
 
